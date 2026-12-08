@@ -719,14 +719,33 @@ impl Psalm {
         let entry = matching
             .first()
             .ok_or_else(|| anyhow!("psalm not found: {reference}"))?;
-        let stanzas = (start..=end)
-            .filter_map(|verse| {
-                matching
-                    .iter()
-                    .find_map(|entry| entry.content.body.get(&verse.to_string()))
-            })
-            .map(|text| textproc::psalm_superscripts(text))
-            .collect::<Vec<_>>();
+        // Stanzas are keyed by the first verse they cover, so a requested verse
+        // often has no entry of its own. Pick the stanza that contains it.
+        let mut stanza_starts =
+            matching
+                .iter()
+                .flat_map(|entry| {
+                    entry.content.body.iter().filter_map(|(key, text)| {
+                        key.parse::<u16>().ok().map(|verse| (verse, text))
+                    })
+                })
+                .collect::<Vec<_>>();
+        stanza_starts.sort_by_key(|(verse, _)| *verse);
+        let mut stanzas = Vec::new();
+        let mut last_stanza = None;
+        for verse in start..=end {
+            let Some((stanza, text)) = stanza_starts
+                .iter()
+                .rev()
+                .find(|(stanza, _)| *stanza <= verse)
+            else {
+                continue;
+            };
+            if last_stanza != Some(*stanza) {
+                stanzas.push(textproc::psalm_superscripts(text));
+                last_stanza = Some(*stanza);
+            }
+        }
         if stanzas.is_empty() {
             return Err(anyhow!("no stanzas found for {reference}"));
         }
@@ -959,34 +978,53 @@ fn strip_leading_verse_numbers(text: &str) -> String {
                 .strip_suffix('\n')
                 .map_or((line, ""), |content| (content, "\n"));
             let mut output = String::with_capacity(content.len() + newline.len());
-            let mut rest = content;
-            let leading_whitespace = rest.len() - rest.trim_start().len();
-            output.push_str(&rest[..leading_whitespace]);
-            rest = &rest[leading_whitespace..];
-            if rest.starts_with("<underline>") {
-                output.push_str("<underline>");
-                rest = &rest["<underline>".len()..];
-                let number_end = rest
-                    .char_indices()
-                    .take_while(|(_, character)| is_verse_number_character(*character))
-                    .last()
-                    .map(|(index, character)| index + character.len_utf8())
-                    .unwrap_or(0);
-                rest = &rest[number_end..];
-            } else {
-                let number_end = rest
-                    .char_indices()
-                    .take_while(|(_, character)| is_verse_number_character(*character))
-                    .last()
-                    .map(|(index, character)| index + character.len_utf8())
-                    .unwrap_or(0);
-                rest = &rest[number_end..];
-            }
-            output.push_str(rest);
+            let leading_whitespace = content.len() - content.trim_start().len();
+            output.push_str(&content[..leading_whitespace]);
+            let rest = &content[leading_whitespace..];
+            let (prefix, rest) = match rest.strip_prefix("<underline>") {
+                Some(numbered) => ("<underline>", numbered),
+                None => ("", rest),
+            };
+            output.push_str(prefix);
+            output.push_str(&rest[leading_verse_number_len(rest)..]);
             output.push_str(newline);
             output
         })
         .collect()
+}
+
+/// Length of a leading verse marker such as `¹²`, `¹²,¹³` or `¹⁻²`.
+/// A separator only counts when another verse number follows it, so the
+/// plain text after a marker is never eaten.
+fn leading_verse_number_len(text: &str) -> usize {
+    let mut end = 0;
+    let mut rest = text;
+    loop {
+        let digits = rest
+            .char_indices()
+            .take_while(|(_, character)| is_verse_number_character(*character))
+            .last()
+            .map(|(index, character)| index + character.len_utf8())
+            .unwrap_or(0);
+        if digits == 0 {
+            break;
+        }
+        end += digits;
+        rest = &rest[digits..];
+        let separators = rest
+            .char_indices()
+            .take_while(|(_, character)| matches!(character, ',' | ' '))
+            .last()
+            .map(|(index, character)| index + character.len_utf8())
+            .unwrap_or(0);
+        let after = &rest[separators..];
+        if separators == 0 || !after.chars().next().is_some_and(is_verse_number_character) {
+            break;
+        }
+        end += separators;
+        rest = after;
+    }
+    end
 }
 
 fn is_verse_number_character(character: char) -> bool {
@@ -1393,6 +1431,15 @@ mod tests {
         assert!(runs.iter().any(|run| run.superscript && run.text == "4"));
         assert!(runs.iter().any(|run| run.text.contains("The word ")));
         assert!(runs.iter().any(|run| run.text.contains("\nThe word ")));
+    }
+
+    #[test]
+    fn psalm_runs_can_hide_comma_separated_verse_numbers() {
+        let runs = psalm_runs("¹²,¹³If it should be\n⁷, ⁸All flocks and herds", false);
+        let text = runs.iter().map(|run| run.text.as_str()).collect::<String>();
+
+        assert_eq!(text, "If it should be\nAll flocks and herds");
+        assert!(runs.iter().all(|run| !run.superscript));
     }
 
     #[test]
