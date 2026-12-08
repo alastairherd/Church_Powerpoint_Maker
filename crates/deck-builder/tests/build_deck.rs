@@ -950,6 +950,24 @@ fn psalter_variants_and_ranges_resolve_without_fallback() {
     );
 }
 
+#[test]
+fn psalm_passages_include_stanzas_for_verses_without_their_own_number() {
+    use deck_builder::Psalm;
+    let whole = Psalm::find("Psalm 23:1-6").unwrap();
+
+    // Verse 2 is inside the stanza keyed 1, not a stanza of its own.
+    let single = Psalm::find("Psalm 23:2").unwrap();
+    assert_eq!(single.stanzas, vec![whole.stanzas[0].clone()]);
+
+    let spanning = Psalm::find("Psalm 23:2-3").unwrap();
+    assert_eq!(spanning.stanzas, whole.stanzas[..2].to_vec());
+
+    // Verse 5 of Psalm 1 is inside the stanza keyed 4.
+    let embedded = Psalm::find("Psalm 1:5").unwrap();
+    let psalm_one = Psalm::find("Psalm 1").unwrap();
+    assert_eq!(embedded.stanzas, vec![psalm_one.stanzas[3].clone()]);
+}
+
 #[tokio::test]
 async fn scottish_psalter_generates_with_its_own_credits() {
     let mut service = ServiceRecord::new(
