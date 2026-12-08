@@ -48,11 +48,8 @@ impl EsvClient {
 
         let body: EsvResponse = response.json().await.context("parse ESV response")?;
         let text = body
-            .passages
-            .first()
-            .ok_or_else(|| anyhow!("ESV API returned no passages for {reference}"))?
-            .trim()
-            .to_string();
+            .text()
+            .ok_or_else(|| anyhow!("ESV API returned no passages for {reference}"))?;
         Ok(Scripture {
             reference: reference.to_string(),
             text: textproc::british_spellings(&text),
@@ -76,14 +73,43 @@ struct EsvResponse {
     passages: Vec<String>,
 }
 
+impl EsvResponse {
+    /// A multi-part reference comes back as several passages; keep all of them.
+    fn text(&self) -> Option<String> {
+        let passages = self
+            .passages
+            .iter()
+            .map(|passage| passage.trim())
+            .filter(|passage| !passage.is_empty())
+            .collect::<Vec<_>>();
+        (!passages.is_empty()).then(|| passages.join("\n\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::passage_query;
+    use super::{passage_query, EsvResponse};
 
     #[test]
     fn requests_esv_text_without_verse_numbers() {
         let query = passage_query("Psalm 96:2");
         assert!(query.contains(&("include-verse-numbers", "false")));
         assert!(!query.contains(&("include-verse-numbers", "true")));
+    }
+
+    #[test]
+    fn keeps_every_returned_passage() {
+        let response = EsvResponse {
+            passages: vec!["First passage.".into(), "Second passage.".into()],
+        };
+        assert_eq!(
+            response.text().as_deref(),
+            Some("First passage.\n\nSecond passage.")
+        );
+
+        let blank = EsvResponse {
+            passages: vec!["  ".into()],
+        };
+        assert_eq!(blank.text(), None);
     }
 }
